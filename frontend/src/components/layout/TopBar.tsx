@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, RefreshCw, Clock } from 'lucide-react';
+import { Plus, RefreshCw, Clock, LogOut, User } from 'lucide-react';
 
 interface TopBarProps {
   title: string;
@@ -7,6 +7,9 @@ interface TopBarProps {
   onAddClick: () => void;
   onRefresh: () => void;
   isRefreshing?: boolean;
+  userEmail?: string | null;
+  demoMode?: boolean;
+  onLogout: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -15,6 +18,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onAddClick,
   onRefresh,
   isRefreshing = false,
+  userEmail,
+  demoMode = false,
+  onLogout,
 }) => {
   const [utcTime, setUtcTime] = useState<string>('');
 
@@ -82,6 +88,49 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Plus size={15} strokeWidth={2.5} />
           <span>Add Monitor</span>
         </button>
+
+        {/* Active Account & Log Out */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            paddingLeft: 8,
+            borderLeft: '1px solid var(--border-default)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 12,
+              color: '#94A3B8',
+              maxWidth: 180,
+            }}
+            title={demoMode ? 'Demo Mode (sample data)' : userEmail || ''}
+          >
+            <User size={13} color={demoMode ? '#F59E0B' : '#38BDF8'} style={{ flexShrink: 0 }} />
+            <span
+              style={{
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {demoMode ? 'Demo Mode' : userEmail || 'Account'}
+            </span>
+          </div>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={onLogout}
+            title={demoMode ? 'Exit Demo Mode' : 'Log out'}
+            style={{ padding: '6px 10px' }}
+          >
+            <LogOut size={13} />
+            <span>{demoMode ? 'Exit Demo' : 'Log out'}</span>
+          </button>
+        </div>
       </div>
 
       <style>{`

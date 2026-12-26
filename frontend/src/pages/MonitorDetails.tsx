@@ -8,7 +8,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { MonitorRead, PingResultRead, MonitorUpdate } from '../types/monitor';
-import { monitorApi } from '../services/api';
+import { monitorApi, AuthExpiredError } from '../services/api';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { ResponseTimeChart } from '../components/charts/ResponseTimeChart';
 import { UptimeHeatmap } from '../components/charts/UptimeHeatmap';
@@ -19,6 +19,7 @@ interface MonitorDetailsProps {
   onBack: () => void;
   onMonitorUpdated: (updated: MonitorRead) => void;
   onDeleteMonitor: (id: number) => void;
+  onAuthExpired: () => void;
 }
 
 export const MonitorDetails: React.FC<MonitorDetailsProps> = ({
@@ -26,6 +27,7 @@ export const MonitorDetails: React.FC<MonitorDetailsProps> = ({
   onBack,
   onMonitorUpdated,
   onDeleteMonitor,
+  onAuthExpired,
 }) => {
   const [results, setResults] = useState<PingResultRead[]>([]);
   const [loadingResults, setLoadingResults] = useState<boolean>(true);
@@ -42,6 +44,10 @@ export const MonitorDetails: React.FC<MonitorDetailsProps> = ({
         setCheckQueuedMessage('Check queued — results will appear on the next refresh.');
       }
     } catch (err) {
+      if (err instanceof AuthExpiredError) {
+        onAuthExpired();
+        return;
+      }
       console.error('Failed to queue on-demand check:', err);
       setCheckQueuedMessage('Failed to queue check. Please try again.');
     } finally {
@@ -56,6 +62,10 @@ export const MonitorDetails: React.FC<MonitorDetailsProps> = ({
       setResults(data);
       setCheckQueuedMessage(null);
     } catch (err) {
+      if (err instanceof AuthExpiredError) {
+        onAuthExpired();
+        return;
+      }
       console.error('Failed to load monitor results:', err);
     } finally {
       setLoadingResults(false);
@@ -69,8 +79,16 @@ export const MonitorDetails: React.FC<MonitorDetailsProps> = ({
   }, [monitor.id]);
 
   const handleEditSubmit = async (id: number, payload: MonitorUpdate) => {
-    const updated = await monitorApi.updateMonitor(id, payload);
-    onMonitorUpdated(updated);
+    try {
+      const updated = await monitorApi.updateMonitor(id, payload);
+      onMonitorUpdated(updated);
+    } catch (err) {
+      if (err instanceof AuthExpiredError) {
+        onAuthExpired();
+        return;
+      }
+      throw err;
+    }
   };
 
   const formatTimestamp = (isoStr: string) => {

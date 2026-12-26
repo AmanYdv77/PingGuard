@@ -134,10 +134,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
           {monitors.length === 0 ? (
             <div className="empty-state">
               <Activity size={32} />
-              <h3>No monitors configured</h3>
-              <p>Register your first HTTP or HTTPS endpoint to begin automated uptime telemetry.</p>
+              <h3>No monitors yet</h3>
+              <p>Add your first HTTP or HTTPS endpoint to start tracking uptime and latency.</p>
               <button className="btn btn-primary" onClick={onAddMonitor}>
-                + Add First Monitor
+                + Add your first monitor
               </button>
             </div>
           ) : (
