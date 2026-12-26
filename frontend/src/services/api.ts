@@ -6,10 +6,28 @@ import type {
   PingResultRead,
   SystemHealth,
 } from '../types/monitor';
+import { getToken, logout } from './auth';
 import { INITIAL_MOCK_MONITORS, generateMockResults } from './mockData';
 
 const SETTINGS_KEY = 'pingguard_api_base';
 const DEMO_MODE_KEY = 'pingguard_demo_mode';
+
+export class ApiError extends Error {
+  status?: number;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+export class AuthExpiredError extends Error {
+  constructor(message: string = 'Your session has expired. Please log in again.') {
+    super(message);
+    this.name = 'AuthExpiredError';
+  }
+}
 
 export const getApiBaseUrl = (): string => {
   return localStorage.getItem(SETTINGS_KEY) || '';
@@ -24,89 +42,116 @@ export const setApiBaseUrl = (url: string): void => {
 };
 
 export const isDemoMode = (): boolean => {
-  const saved = localStorage.getItem(DEMO_MODE_KEY);
-  return saved === null ? false : saved === 'true';
+  return localStorage.getItem(DEMO_MODE_KEY) === 'true';
 };
 
 export const setDemoMode = (enabled: boolean): void => {
   localStorage.setItem(DEMO_MODE_KEY, String(enabled));
 };
 
-// In-memory demo store if demo mode or offline
+// In-memory store used strictly when Demo Mode is explicitly enabled.
 let inMemoryMonitors = [...INITIAL_MOCK_MONITORS];
+
+const buildHeaders = (extra?: Record<string, string>): Record<string, string> => {
+  const headers: Record<string, string> = { ...extra };
+  const token = getToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+};
+
+const apiFetch = async (
+  path: string,
+  options: RequestInit = {},
+  timeoutMs: number = 5000,
+): Promise<Response> => {
+  const base = getApiBaseUrl();
+  const headers = buildHeaders(options.headers as Record<string, string> | undefined);
+
+  let res: Response;
+  try {
+    res = await fetch(`${base}${path}`, {
+      ...options,
+      headers,
+      signal: options.signal ?? AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    const message =
+      err instanceof Error && err.name === 'TimeoutError'
+        ? 'Request timed out while contacting the PingGuard API.'
+        : 'Unable to reach the PingGuard API. Please check your connection or backend status.';
+    throw new ApiError(message);
+  }
+
+  if (res.status === 401) {
+    logout();
+    throw new AuthExpiredError();
+  }
+
+  if (!res.ok) {
+    let detail = `Request failed (HTTP ${res.status})`;
+    try {
+      const errorData = await res.json();
+      if (typeof errorData?.detail === 'string') {
+        detail = errorData.detail;
+      } else if (errorData?.detail) {
+        detail = JSON.stringify(errorData.detail);
+      }
+    } catch {
+      // Keep default HTTP status message for non-JSON error responses.
+    }
+    throw new ApiError(detail, res.status);
+  }
+
+  return res;
+};
 
 export const monitorApi = {
   async getHealth(): Promise<SystemHealth> {
-    const base = getApiBaseUrl();
-    try {
-      const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(3000) });
-      if (!res.ok) throw new Error(`Health check returned ${res.status}`);
-      return await res.json();
-    } catch {
+    if (isDemoMode()) {
       return {
-        status: isDemoMode() ? 'demo-connected' : 'offline',
-        service: 'PingGuard API',
-        version: '0.6.0',
+        status: 'demo-connected',
+        service: 'PingGuard Demo',
+        version: 'sample-data',
       };
     }
+    const base = getApiBaseUrl();
+    let res: Response;
+    try {
+      res = await fetch(`${base}/health`, {
+        headers: buildHeaders(),
+        signal: AbortSignal.timeout(3000),
+      });
+    } catch {
+      throw new ApiError('Unable to reach the PingGuard API health endpoint.');
+    }
+    if (!res.ok) {
+      throw new ApiError(`Health check returned HTTP ${res.status}`, res.status);
+    }
+    return await res.json();
   },
 
   async listMonitors(): Promise<MonitorRead[]> {
     if (isDemoMode()) {
       return [...inMemoryMonitors];
     }
-    const base = getApiBaseUrl();
-    try {
-      const res = await fetch(`${base}/monitors/?limit=100`, { signal: AbortSignal.timeout(5000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data: MonitorRead[] = await res.json();
-      if (data.length === 0 && !localStorage.getItem('pingguard_empty_acknowledged')) {
-        // If live DB is brand new and empty, return mock data for initial impressive view, but provide banner
-        return inMemoryMonitors;
-      }
-      return data;
-    } catch (err) {
-      console.warn('Backend unavailable, showing demo monitors:', err);
-      return inMemoryMonitors;
-    }
+    const res = await apiFetch('/monitors/?limit=100');
+    return await res.json();
   },
 
   async getMonitor(id: number): Promise<MonitorRead> {
     if (isDemoMode()) {
       const found = inMemoryMonitors.find((m) => m.id === id);
-      if (!found) throw new Error('Monitor not found');
+      if (!found) throw new ApiError('Monitor not found', 404);
       return found;
     }
-    const base = getApiBaseUrl();
-    try {
-      const res = await fetch(`${base}/monitors/${id}`, { signal: AbortSignal.timeout(5000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
-    } catch {
-      const found = inMemoryMonitors.find((m) => m.id === id);
-      if (found) return found;
-      throw new Error('Monitor not found');
-    }
+    const res = await apiFetch(`/monitors/${id}`);
+    return await res.json();
   },
 
   async createMonitor(payload: MonitorCreate): Promise<MonitorRead> {
-    const base = getApiBaseUrl();
-    try {
-      const res = await fetch(`${base}/monitors/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.detail ? JSON.stringify(errorData.detail) : `HTTP ${res.status}`);
-      }
-      const created: MonitorRead = await res.json();
-      inMemoryMonitors = [created, ...inMemoryMonitors.filter((m) => m.id !== created.id)];
-      localStorage.setItem('pingguard_empty_acknowledged', 'true');
-      return created;
-    } catch (err) {
-      // Fallback local creation if offline
+    if (isDemoMode()) {
       const mockCreated: MonitorRead = {
         id: Math.max(...inMemoryMonitors.map((m) => m.id), 0) + 1,
         name: payload.name,
@@ -117,84 +162,58 @@ export const monitorApi = {
         next_check_at: new Date(Date.now() + payload.check_interval_seconds * 1000).toISOString(),
       };
       inMemoryMonitors.unshift(mockCreated);
-      localStorage.setItem('pingguard_empty_acknowledged', 'true');
       return mockCreated;
     }
+    const res = await apiFetch('/monitors/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
   },
 
   async updateMonitor(id: number, payload: MonitorUpdate): Promise<MonitorRead> {
-    const base = getApiBaseUrl();
-    try {
-      const res = await fetch(`${base}/monitors/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.detail ? JSON.stringify(errorData.detail) : `HTTP ${res.status}`);
-      }
-      const updated: MonitorRead = await res.json();
+    if (isDemoMode()) {
+      const existing = inMemoryMonitors.find((m) => m.id === id);
+      if (!existing) throw new ApiError('Monitor not found', 404);
+      const updated = { ...existing, ...payload };
       inMemoryMonitors = inMemoryMonitors.map((m) => (m.id === id ? updated : m));
       return updated;
-    } catch {
-      inMemoryMonitors = inMemoryMonitors.map((m) => {
-        if (m.id === id) {
-          return {
-            ...m,
-            ...payload,
-          };
-        }
-        return m;
-      });
-      const updated = inMemoryMonitors.find((m) => m.id === id);
-      if (!updated) throw new Error('Monitor not found');
-      return updated;
     }
+    const res = await apiFetch(`/monitors/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
   },
 
   async deleteMonitor(id: number): Promise<void> {
-    const base = getApiBaseUrl();
-    try {
-      const res = await fetch(`${base}/monitors/${id}`, { method: 'DELETE' });
-      if (!res.ok && res.status !== 404) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-    } catch {
-      // offline fallback
+    if (isDemoMode()) {
+      inMemoryMonitors = inMemoryMonitors.filter((m) => m.id !== id);
+      return;
     }
-    inMemoryMonitors = inMemoryMonitors.filter((m) => m.id !== id);
+    await apiFetch(`/monitors/${id}`, { method: 'DELETE' });
   },
 
   async getMonitorResults(id: number, limit = 50): Promise<PingResultRead[]> {
-    const base = getApiBaseUrl();
-    try {
-      const url = `${base}/monitors/${id}/results?limit=${limit}`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-      if (res.ok) {
-        const data: PingResultRead[] = await res.json();
-        if (data.length > 0) return data;
-      }
-    } catch {
-      // ignore and fall back to realistic generated mock telemetry
+    if (isDemoMode()) {
+      return generateMockResults(id, limit);
     }
-    return generateMockResults(id, limit);
+    const res = await apiFetch(`/monitors/${id}/results?limit=${limit}`);
+    return await res.json();
   },
 
   async triggerCheck(id: number): Promise<MonitorCheckResponse> {
-    const base = getApiBaseUrl();
-    try {
-      const res = await fetch(`${base}/monitors/${id}/check`, {
-        method: 'POST',
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
-    } catch {
-      // simulated queued acknowledgement if offline
+    if (isDemoMode()) {
       return {
         status: 'queued',
         monitor_id: id,
       };
     }
+    const res = await apiFetch(`/monitors/${id}/check`, {
+      method: 'POST',
+    });
+    return await res.json();
   },
 };

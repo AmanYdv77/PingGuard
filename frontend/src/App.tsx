@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { AlertTriangle, FlaskConical } from 'lucide-react';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { Dashboard } from './pages/Dashboard';
@@ -7,24 +8,86 @@ import { MonitorDetails } from './pages/MonitorDetails';
 import { Incidents } from './pages/Incidents';
 import { StatusPage } from './pages/StatusPage';
 import { Settings } from './pages/Settings';
+import { Login } from './pages/Login';
+import { Register } from './pages/Register';
 import { AddMonitorModal } from './components/monitors/AddMonitorModal';
 import { EditMonitorModal } from './components/monitors/EditMonitorModal';
-import { monitorApi } from './services/api';
+import {
+  monitorApi,
+  ApiError,
+  AuthExpiredError,
+  isDemoMode,
+  setDemoMode,
+} from './services/api';
+import { auth } from './services/auth';
 import type { MonitorRead, MonitorCreate, MonitorUpdate, Incident, SystemHealth } from './types/monitor';
 import { MOCK_INCIDENTS } from './services/mockData';
 import './App.css';
 
 export function App() {
+  const [authenticated, setAuthenticated] = useState<boolean>(() => auth.isAuthenticated());
+  const [demoActive, setDemoActive] = useState<boolean>(() => isDemoMode());
+  const [authView, setAuthView] = useState<'login' | 'register'>('login');
+
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
   const [selectedMonitor, setSelectedMonitor] = useState<MonitorRead | null>(null);
   const [monitors, setMonitors] = useState<MonitorRead[]>([]);
   const [incidents] = useState<Incident[]>(MOCK_INCIDENTS);
   const [systemHealth, setSystemHealth] = useState<SystemHealth | null>(null);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(false);
   const [editingMonitor, setEditingMonitor] = useState<MonitorRead | null>(null);
 
+  const handleAuthExpired = useCallback(() => {
+    auth.logout();
+    setAuthenticated(false);
+    setMonitors([]);
+    setSelectedMonitor(null);
+    setApiError(null);
+    setAuthView('login');
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    if (demoActive) {
+      setDemoMode(false);
+      setDemoActive(false);
+    }
+    auth.logout();
+    setAuthenticated(false);
+    setMonitors([]);
+    setSelectedMonitor(null);
+    setSystemHealth(null);
+    setApiError(null);
+    setCurrentTab('dashboard');
+    setAuthView('login');
+  }, [demoActive]);
+
+  const handleEnterDemoMode = () => {
+    setDemoMode(true);
+    setDemoActive(true);
+    setApiError(null);
+    setCurrentTab('dashboard');
+  };
+
+  const handleAuthSuccess = () => {
+    setDemoMode(false);
+    setDemoActive(false);
+    setAuthenticated(true);
+    setApiError(null);
+    setCurrentTab('dashboard');
+  };
+
   const loadData = useCallback(async () => {
+    const currentDemo = isDemoMode();
+    setDemoActive(currentDemo);
+    if (!currentDemo && !auth.isAuthenticated()) {
+      setAuthenticated(false);
+      setMonitors([]);
+      setSelectedMonitor(null);
+      return;
+    }
+
     setIsRefreshing(true);
     try {
       const [monitorsData, healthData] = await Promise.allSettled([
@@ -32,30 +95,41 @@ export function App() {
         monitorApi.getHealth(),
       ]);
 
+      let nextError: string | null = null;
+
       if (monitorsData.status === 'fulfilled') {
         setMonitors(monitorsData.value);
-        // If selected monitor exists, update its reference
         if (selectedMonitor) {
           const updated = monitorsData.value.find((m) => m.id === selectedMonitor.id);
           if (updated) setSelectedMonitor(updated);
         }
+      } else if (monitorsData.reason instanceof AuthExpiredError) {
+        handleAuthExpired();
+        return;
+      } else if (monitorsData.reason instanceof ApiError) {
+        nextError = monitorsData.reason.message;
+      } else {
+        nextError = 'Failed to load monitors from the server.';
       }
 
       if (healthData.status === 'fulfilled') {
         setSystemHealth(healthData.value);
+      } else if (!nextError && healthData.reason instanceof ApiError) {
+        nextError = healthData.reason.message;
       }
-    } catch (err) {
-      console.error('Error refreshing PingGuard state:', err);
+
+      setApiError(nextError);
     } finally {
       setIsRefreshing(false);
     }
-  }, [selectedMonitor]);
+  }, [selectedMonitor, handleAuthExpired]);
 
   useEffect(() => {
+    if (!authenticated && !demoActive) return;
     loadData();
     const interval = setInterval(loadData, 20000); // 20s auto-refresh
     return () => clearInterval(interval);
-  }, [loadData]);
+  }, [authenticated, demoActive, loadData]);
 
   // Handle monitor selection
   const handleSelectMonitor = (monitor: MonitorRead) => {
@@ -71,28 +145,69 @@ export function App() {
 
   // Handle monitor creation
   const handleCreateMonitor = async (payload: MonitorCreate) => {
-    await monitorApi.createMonitor(payload);
-    await loadData();
+    try {
+      await monitorApi.createMonitor(payload);
+      await loadData();
+    } catch (err) {
+      if (err instanceof AuthExpiredError) {
+        handleAuthExpired();
+        return;
+      }
+      throw err;
+    }
   };
 
   // Handle monitor update
   const handleUpdateMonitor = async (id: number, payload: MonitorUpdate) => {
-    const updated = await monitorApi.updateMonitor(id, payload);
-    setMonitors((prev) => prev.map((m) => (m.id === id ? updated : m)));
-    if (selectedMonitor?.id === id) {
-      setSelectedMonitor(updated);
+    try {
+      const updated = await monitorApi.updateMonitor(id, payload);
+      setMonitors((prev) => prev.map((m) => (m.id === id ? updated : m)));
+      if (selectedMonitor?.id === id) {
+        setSelectedMonitor(updated);
+      }
+    } catch (err) {
+      if (err instanceof AuthExpiredError) {
+        handleAuthExpired();
+        return;
+      }
+      throw err;
     }
   };
 
   // Handle monitor deletion
   const handleDeleteMonitor = async (id: number) => {
-    await monitorApi.deleteMonitor(id);
-    setMonitors((prev) => prev.filter((m) => m.id !== id));
-    if (selectedMonitor?.id === id) {
-      setSelectedMonitor(null);
-      setCurrentTab('monitors');
+    try {
+      await monitorApi.deleteMonitor(id);
+      setMonitors((prev) => prev.filter((m) => m.id !== id));
+      if (selectedMonitor?.id === id) {
+        setSelectedMonitor(null);
+        setCurrentTab('monitors');
+      }
+    } catch (err) {
+      if (err instanceof AuthExpiredError) {
+        handleAuthExpired();
+        return;
+      }
+      if (err instanceof ApiError) {
+        setApiError(err.message);
+      }
     }
   };
+
+  if (!authenticated && !demoActive) {
+    return authView === 'login' ? (
+      <Login
+        onSuccess={handleAuthSuccess}
+        onSwitchToRegister={() => setAuthView('register')}
+        onEnterDemoMode={handleEnterDemoMode}
+      />
+    ) : (
+      <Register
+        onSuccess={handleAuthSuccess}
+        onSwitchToLogin={() => setAuthView('login')}
+      />
+    );
+  }
 
   // Get TopBar titles based on tab
   const getHeaderInfo = () => {
@@ -100,7 +215,7 @@ export function App() {
       case 'dashboard':
         return {
           title: 'System Dashboard',
-          subtitle: 'Global infrastructure health & Celery Beat scheduling overview',
+          subtitle: 'Global infrastructure health & scheduling overview',
         };
       case 'monitors':
         return {
@@ -125,7 +240,7 @@ export function App() {
       case 'settings':
         return {
           title: 'Platform Settings',
-          subtitle: 'Backend connectivity, demonstration mode, and architectural specifications',
+          subtitle: 'Backend connectivity and demo mode settings',
         };
       default:
         return {
@@ -154,12 +269,78 @@ export function App() {
 
       {/* Main Content Area */}
       <div className="main-content">
+        {/* Permanent high-contrast Demo Mode banner */}
+        {demoActive && (
+          <div
+            role="status"
+            style={{
+              background: '#78350F',
+              borderBottom: '1px solid #F59E0B',
+              color: '#FEF3C7',
+              padding: '8px 20px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              fontSize: 13,
+              fontWeight: 600,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <FlaskConical size={16} color="#FCD34D" />
+              <span>Demo Mode — showing sample data, not your account.</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleLogout}
+              style={{ padding: '3px 10px', fontSize: 12 }}
+            >
+              Exit Demo Mode
+            </button>
+          </div>
+        )}
+
+        {/* Visible API Error Banner */}
+        {!demoActive && apiError && (
+          <div
+            role="alert"
+            style={{
+              background: 'rgba(239, 68, 68, 0.15)',
+              borderBottom: '1px solid rgba(239, 68, 68, 0.4)',
+              color: '#FCA5A5',
+              padding: '8px 20px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              fontSize: 12.5,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <AlertTriangle size={15} color="#EF4444" />
+              <span>{apiError}</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={loadData}
+              style={{ padding: '3px 10px', fontSize: 12 }}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         <TopBar
           title={headerInfo.title}
           subtitle={headerInfo.subtitle}
           onAddClick={() => setIsAddModalOpen(true)}
           onRefresh={loadData}
           isRefreshing={isRefreshing}
+          userEmail={auth.getCurrentUserEmail()}
+          demoMode={demoActive}
+          onLogout={handleLogout}
         />
 
         {currentTab === 'dashboard' && (
@@ -191,6 +372,7 @@ export function App() {
               setMonitors((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
             }}
             onDeleteMonitor={handleDeleteMonitor}
+            onAuthExpired={handleAuthExpired}
           />
         )}
 
