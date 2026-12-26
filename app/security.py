@@ -1,49 +1,50 @@
 """
 Security and authentication dependencies for PingGuard.
 
-Provides static API-key authentication for protected endpoints.
-Uses constant-time comparison to prevent timing side-channel attacks.
+Validates per-user JWT bearer tokens and resolves the active User row from PostgreSQL.
 """
 
-import secrets
+from typing import Annotated
 
-from fastapi import HTTPException, Security, status
-from fastapi.security import APIKeyHeader
+from fastapi import Depends, HTTPException, Security, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
+from app.auth import AuthError, decode_access_token
+from app.db import get_db
+from app.models import User
 
-# Security scheme definition for OpenAPI documentation
-api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
-async def require_api_key(
-    api_key: str | None = Security(api_key_header),
-) -> str:
+def _unauthorized() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="invalid or expired token",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def get_current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> User:
     """
-    FastAPI dependency enforcing static API-key authentication.
+    FastAPI dependency authenticating requests via `Authorization: Bearer <token>`.
 
-    Validates that the incoming request contains an 'X-API-Key' header that
-    matches the configured API_KEY using secrets.compare_digest.
-
-    Raises:
-        HTTPException: 401 Unauthorized if the header is missing or incorrect.
-                       The key value is NEVER included in error text or logs.
+    Decodes the JWT, loads the matching User row, and verifies `is_active`.
+    Raises HTTP 401 if the token is missing, invalid, expired, or the user is missing/inactive.
     """
-    if not api_key:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="invalid or missing API key",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
+    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
+        raise _unauthorized()
 
-    settings = get_settings()
-    configured_key = settings.api_key.get_secret_value()
+    try:
+        user_id = decode_access_token(credentials.credentials)
+    except AuthError:
+        raise _unauthorized() from None
 
-    if not secrets.compare_digest(api_key.encode("utf-8"), configured_key.encode("utf-8")):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="invalid or missing API key",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
+    user = await db.get(User, user_id)
+    if user is None or not user.is_active:
+        raise _unauthorized()
 
-    return api_key
+    return user

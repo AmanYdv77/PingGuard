@@ -23,7 +23,7 @@ TEST_ENV = {
         "TEST_DATABASE_URL",
         "postgresql+asyncpg://postgres:testpass@localhost:55432/pingguard_test",
     ),
-    "API_KEY": "test-static-api-key-at-least-24-chars-long",
+    "JWT_SECRET_KEY": "test-jwt-secret-key-must-be-at-least-32-chars-long",
     "ENVIRONMENT": "test",
 }
 

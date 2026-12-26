@@ -36,7 +36,9 @@ class Settings(BaseSettings):
 
     # 0. Environment Profile & Authentication
     environment: Literal["dev", "test", "prod"] = "dev"
-    api_key: SecretStr
+    jwt_secret_key: SecretStr
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 60
     cors_allowed_origins: list[str] | str = []
 
     # 1. Database Configuration
@@ -68,6 +70,8 @@ class Settings(BaseSettings):
 
     # 6. Abuse Prevention & Resource Limits
     rate_limit_writes_per_minute: int = 60
+    rate_limit_register_per_hour: int = 5
+    rate_limit_login_per_hour: int = 10
     max_monitors: int = 100
 
     # 7. Data Retention & Maintenance
@@ -92,15 +96,15 @@ class Settings(BaseSettings):
             )
         return norm
 
-    @field_validator("api_key")
+    @field_validator("jwt_secret_key")
     @classmethod
-    def validate_api_key(cls, v: SecretStr) -> SecretStr:
-        """Validate that api_key is at least 24 characters and not a weak placeholder."""
+    def validate_jwt_secret_key(cls, v: SecretStr) -> SecretStr:
+        """Validate that jwt_secret_key is at least 32 characters and not a weak placeholder."""
         val = v.get_secret_value()
-        if len(val) < 24:
-            raise ValueError("API_KEY must be at least 24 characters in length")
+        if len(val) < 32:
+            raise ValueError("JWT_SECRET_KEY must be at least 32 characters in length")
         if val.lower() in WEAK_PASSWORDS or val.lower().startswith("change-me"):
-            raise ValueError("API_KEY cannot be a known weak or placeholder value")
+            raise ValueError("JWT_SECRET_KEY cannot be a known weak or placeholder value")
         return v
 
     @field_validator("cors_allowed_origins", mode="after")
@@ -187,6 +191,9 @@ class Settings(BaseSettings):
         "celery_soft_time_limit",
         "celery_hard_time_limit",
         "rate_limit_writes_per_minute",
+        "rate_limit_register_per_hour",
+        "rate_limit_login_per_hour",
+        "jwt_expire_minutes",
         "max_monitors",
         "ping_results_retention_days",
         "retention_batch_size",

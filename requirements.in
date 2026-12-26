@@ -17,3 +17,6 @@ alembic>=1.14.0
 celery[redis]>=5.4.0
 redis>=5.0.0
 httpx>=0.28.0
+PyJWT>=2.9.0
+bcrypt>=4.2.0
+email-validator>=2.2.0

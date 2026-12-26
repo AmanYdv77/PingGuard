@@ -210,33 +210,33 @@ def test_celery_hard_time_limit_too_low_raises():
     assert "celery_hard_time_limit" in str(exc_info.value)
 
 
-def test_api_key_required(monkeypatch):
-    """Verify omitting API_KEY raises ValidationError."""
-    monkeypatch.delenv("API_KEY", raising=False)
+def test_jwt_secret_key_required(monkeypatch):
+    """Verify omitting JWT_SECRET_KEY raises ValidationError."""
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
     from app.config import Settings
 
     with pytest.raises(ValidationError) as exc_info:
         Settings(
             database_url="postgresql+asyncpg://postgres:testpass@localhost:55432/pingguard_test"
         )
-    assert "api_key" in str(exc_info.value)
+    assert "jwt_secret_key" in str(exc_info.value)
 
 
-def test_api_key_min_length(monkeypatch):
-    """Verify API_KEY shorter than 24 characters raises ValidationError."""
-    monkeypatch.setenv("API_KEY", "too-short-1234567890")
+def test_jwt_secret_key_min_length(monkeypatch):
+    """Verify JWT_SECRET_KEY shorter than 32 characters raises ValidationError."""
+    monkeypatch.setenv("JWT_SECRET_KEY", "too-short-123456789012345678901")
     from app.config import Settings
 
     with pytest.raises(ValidationError) as exc_info:
         Settings(
             database_url="postgresql+asyncpg://postgres:testpass@localhost:55432/pingguard_test"
         )
-    assert "at least 24 characters" in str(exc_info.value)
+    assert "at least 32 characters" in str(exc_info.value)
 
 
-def test_api_key_weak_value_rejected(monkeypatch):
-    """Verify known weak/placeholder API keys are rejected with ValidationError."""
-    monkeypatch.setenv("API_KEY", "change-me-generate-a-random-one")
+def test_jwt_secret_key_weak_value_rejected(monkeypatch):
+    """Verify known weak/placeholder JWT secret keys are rejected with ValidationError."""
+    monkeypatch.setenv("JWT_SECRET_KEY", "change-me-generate-a-random-one-extra-chars")
     from app.config import Settings
 
     with pytest.raises(ValidationError) as exc_info:
@@ -246,17 +246,17 @@ def test_api_key_weak_value_rejected(monkeypatch):
     assert "weak or placeholder value" in str(exc_info.value)
 
 
-def test_api_key_secret_str_safe_repr(monkeypatch):
-    """Verify API key is wrapped in SecretStr and never leaks in repr or str."""
+def test_jwt_secret_key_secret_str_safe_repr(monkeypatch):
+    """Verify JWT secret key is wrapped in SecretStr and never leaks in repr or str."""
     secret = "a" * 32
-    monkeypatch.setenv("API_KEY", secret)
+    monkeypatch.setenv("JWT_SECRET_KEY", secret)
     from app.config import Settings
 
     settings = Settings(
         database_url="postgresql+asyncpg://postgres:testpass@localhost:55432/pingguard_test"
     )
-    assert settings.api_key.get_secret_value() == secret
-    assert secret not in str(settings.api_key)
+    assert settings.jwt_secret_key.get_secret_value() == secret
+    assert secret not in str(settings.jwt_secret_key)
     assert secret not in repr(settings)
 
 

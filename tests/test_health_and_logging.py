@@ -165,7 +165,7 @@ def test_logging_configuration_dictconfig():
 def test_config_log_level_validation():
     """Verify Settings validates log_level and rejects invalid levels."""
     valid_settings = Settings(
-        api_key="a" * 24,
+        jwt_secret_key="a" * 32,
         database_url="postgresql+asyncpg://postgres:pass@localhost:5432/db",
         log_level="debug",
         log_json=True,
@@ -175,7 +175,7 @@ def test_config_log_level_validation():
 
     with pytest.raises(ValueError, match="Invalid log level"):
         Settings(
-            api_key="a" * 24,
+            jwt_secret_key="a" * 32,
             database_url="postgresql+asyncpg://postgres:pass@localhost:5432/db",
             log_level="INVALID_LEVEL",
         )
