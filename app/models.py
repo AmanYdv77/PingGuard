@@ -1,12 +1,13 @@
 """
 SQLAlchemy 2.0 Typed ORM Models.
 
-Defines the relational schema for Monitor configurations and PingResult logs.
+Defines the relational schema for User accounts, Monitor configurations, and PingResult logs.
 """
 
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -26,6 +27,33 @@ class Base(DeclarativeBase):
     pass
 
 
+class User(Base):
+    """
+    Registered user account.
+
+    Emails are stored lowercased so uniqueness is enforced case-insensitively.
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    monitors: Mapped[list["Monitor"]] = relationship(
+        "Monitor",
+        back_populates="owner",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
 class Monitor(Base):
     """
     Durable configuration and state for an endpoint monitor.
@@ -36,6 +64,12 @@ class Monitor(Base):
     __tablename__ = "monitors"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     url: Mapped[str] = mapped_column(
         String(2048), nullable=False
@@ -50,6 +84,8 @@ class Monitor(Base):
     next_check_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
+
+    owner: Mapped[User] = relationship("User", back_populates="monitors")
 
     # Relationship to telemetry logs with cascade deletion
     results: Mapped[list["PingResult"]] = relationship(

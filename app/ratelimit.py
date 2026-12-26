@@ -105,28 +105,23 @@ def get_rate_limiter() -> RateLimiter:
     return _limiter_instance
 
 
-async def rate_limit_write(
-    request: Request,
-    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
-) -> None:
-    """
-    FastAPI dependency applying per-API-key (or IP fallback) write rate limiting.
-    Raises HTTP 429 Too Many Requests if rate limit is exceeded.
-    """
-    settings = get_settings()
-    api_key_val = request.headers.get("X-API-Key")
-    if api_key_val:
-        key = hashlib.sha256(api_key_val.encode("utf-8")).hexdigest()[:16]
-    elif request.client and request.client.host:
-        key = f"ip:{request.client.host}"
-    else:
-        key = "unknown_client"
+def _client_ip_key(request: Request, prefix: str) -> str:
+    if request.client and request.client.host:
+        return f"{prefix}:ip:{request.client.host}"
+    return f"{prefix}:unknown_client"
 
+
+async def _enforce_rate_limit(
+    limiter: RateLimiter,
+    key: str,
+    limit: int,
+    window_seconds: int,
+) -> None:
     try:
         allowed, retry_after = await limiter.hit(
             key=key,
-            limit=settings.rate_limit_writes_per_minute,
-            window_seconds=60,
+            limit=limit,
+            window_seconds=window_seconds,
         )
     except Exception as exc:
         logger.disabled = False
@@ -139,3 +134,54 @@ async def rate_limit_write(
             detail="rate limit exceeded",
             headers={"Retry-After": str(retry_after)},
         )
+
+
+async def rate_limit_write(
+    request: Request,
+    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
+) -> None:
+    """
+    FastAPI dependency applying per-bearer-token (or IP fallback) write rate limiting.
+    Raises HTTP 429 Too Many Requests if rate limit is exceeded.
+    """
+    settings = get_settings()
+    auth_header = request.headers.get("Authorization")
+    if auth_header:
+        key = f"write:{hashlib.sha256(auth_header.encode('utf-8')).hexdigest()[:16]}"
+    else:
+        key = _client_ip_key(request, "write")
+
+    await _enforce_rate_limit(
+        limiter=limiter,
+        key=key,
+        limit=settings.rate_limit_writes_per_minute,
+        window_seconds=60,
+    )
+
+
+async def rate_limit_register(
+    request: Request,
+    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
+) -> None:
+    """Strict IP-based hourly rate limit for public account registration."""
+    settings = get_settings()
+    await _enforce_rate_limit(
+        limiter=limiter,
+        key=_client_ip_key(request, "register"),
+        limit=settings.rate_limit_register_per_hour,
+        window_seconds=3600,
+    )
+
+
+async def rate_limit_login(
+    request: Request,
+    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
+) -> None:
+    """Strict IP-based hourly rate limit for login attempts."""
+    settings = get_settings()
+    await _enforce_rate_limit(
+        limiter=limiter,
+        key=_client_ip_key(request, "login"),
+        limit=settings.rate_limit_login_per_hour,
+        window_seconds=3600,
+    )

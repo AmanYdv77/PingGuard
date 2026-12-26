@@ -5,7 +5,7 @@ Unit and integration tests for ping_results data retention and pruning.
 from datetime import UTC, datetime, timedelta
 
 from app.db import get_sync_db
-from app.models import Monitor, PingResult
+from app.models import Monitor, PingResult, User
 from app.worker import celery_app
 from celery.schedules import crontab
 from sqlalchemy import func, select
@@ -26,8 +26,16 @@ def seed_ping_result(session, monitor_id: int, checked_at: datetime) -> int:
 
 
 def seed_monitor(session) -> int:
-    """Helper to create a dummy monitor."""
+    """Helper to create a dummy monitor owned by a test user."""
+    user = session.query(User).filter_by(email="retention@example.com").first()
+    if user is None:
+        user = User(
+            email="retention@example.com", hashed_password="unused-test-hash", is_active=True
+        )
+        session.add(user)
+        session.flush()
     m = Monitor(
+        owner_id=user.id,
         name="Retention Test Monitor",
         url="https://retention.example.com",
         check_interval_seconds=60,

@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 from app.db import get_sync_db
 from app.enums import MonitorStatus, PingOutcome
-from app.models import Monitor, PingResult
+from app.models import Monitor, PingResult, User
 from app.net import PingResultDTO
 from app.tasks import execute_ping
 from app.worker import celery_app
@@ -19,7 +19,15 @@ def _create_test_monitor(
 ) -> int:
     """Helper to synchronously seed a Monitor into PostgreSQL."""
     with get_sync_db() as session:
+        user = session.query(User).filter_by(email="tasks@example.com").first()
+        if user is None:
+            user = User(
+                email="tasks@example.com", hashed_password="unused-test-hash", is_active=True
+            )
+            session.add(user)
+            session.flush()
         monitor = Monitor(
+            owner_id=user.id,
             name=name,
             url=url,
             check_interval_seconds=60,

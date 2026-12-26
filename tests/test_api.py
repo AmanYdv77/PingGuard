@@ -18,8 +18,6 @@ from app.models import Monitor, PingResult
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
-from tests.conftest import TEST_API_KEY
-
 
 # =========================================================================
 # Health & Discovery
@@ -314,7 +312,7 @@ def test_monitor_fields_persisted_in_postgresql(auth_client: TestClient, db_sess
     assert mon.next_check_at is not None
 
 
-def test_persistence_across_app_restart(auth_client: TestClient) -> None:
+def test_persistence_across_app_restart(auth_client: TestClient, auth_token: str) -> None:
     """
     Verify monitor data survives
     a complete FastAPI application teardown and restart.
@@ -336,7 +334,7 @@ def test_persistence_across_app_restart(auth_client: TestClient) -> None:
 
     from app.main import app as restarted_app
 
-    restarted_client = TestClient(restarted_app, headers={"X-API-Key": TEST_API_KEY})
+    restarted_client = TestClient(restarted_app, headers={"Authorization": f"Bearer {auth_token}"})
 
     # 3. Retrieve from new application instance
     res2 = restarted_client.get(f"/monitors/{mid}")
@@ -350,11 +348,12 @@ def test_persistence_across_app_restart(auth_client: TestClient) -> None:
     assert "mode" not in data
 
 
-def test_ping_result_orm_relationship(db_session) -> None:
+def test_ping_result_orm_relationship(db_session, test_user_id: int) -> None:
     """
     Verify PingResult ORM model and relationship to Monitor.
     """
     monitor = Monitor(
+        owner_id=test_user_id,
         name="Relationship Test Monitor",
         url="https://rel.example.com",
         check_interval_seconds=60,
@@ -392,12 +391,13 @@ def test_ping_result_orm_relationship(db_session) -> None:
     assert results[1].latency_ms == 85.5
 
 
-def test_cascade_delete_monitor_and_ping_results(db_session) -> None:
+def test_cascade_delete_monitor_and_ping_results(db_session, test_user_id: int) -> None:
     """
     Verify cascade delete:
     Deleting a Monitor must cascade delete all associated PingResult rows.
     """
     monitor = Monitor(
+        owner_id=test_user_id,
         name="Cascade Target",
         url="https://cascade.example.com",
         check_interval_seconds=60,
@@ -507,11 +507,12 @@ def test_check_unreachable_status_does_not_break_list_monitors(auth_client: Test
     assert statuses == ["down"]
 
 
-def test_unreachable_status_db_constraint_rejected(db_session) -> None:
+def test_unreachable_status_db_constraint_rejected(db_session, test_user_id: int) -> None:
     """
     Verify inserting status='unreachable' directly into monitors table violates DB CHECK constraint.
     """
     monitor = Monitor(
+        owner_id=test_user_id,
         name="Invalid Status Target",
         url="https://invalid-status.example.com",
         check_interval_seconds=60,
@@ -597,45 +598,44 @@ def test_api_architecture_contains_no_outbound_probing() -> None:
 
 
 # =========================================================================
-# API Key Authentication Tests
+# Bearer JWT Authentication Tests
 # =========================================================================
 def test_unauthenticated_request_rejected(client: TestClient) -> None:
-    """Missing X-API-Key header returns HTTP 401 with WWW-Authenticate header."""
+    """Missing Authorization header returns HTTP 401 with Bearer WWW-Authenticate header."""
     resp = client.get("/monitors/")
     assert resp.status_code == 401
-    assert resp.json() == {"detail": "invalid or missing API key"}
-    assert resp.headers.get("www-authenticate") == "ApiKey"
+    assert resp.json() == {"detail": "invalid or expired token"}
+    assert resp.headers.get("www-authenticate") == "Bearer"
 
 
-def test_invalid_api_key_rejected(client: TestClient) -> None:
-    """Wrong X-API-Key header returns HTTP 401 with WWW-Authenticate header."""
-    resp = client.get("/monitors/", headers={"X-API-Key": "wrong-key-value-1234567890"})
+def test_invalid_bearer_token_rejected(client: TestClient) -> None:
+    """Invalid Bearer token returns HTTP 401 with Bearer WWW-Authenticate header."""
+    resp = client.get("/monitors/", headers={"Authorization": "Bearer wrong-token-value"})
     assert resp.status_code == 401
-    assert resp.json() == {"detail": "invalid or missing API key"}
-    assert resp.headers.get("www-authenticate") == "ApiKey"
+    assert resp.json() == {"detail": "invalid or expired token"}
+    assert resp.headers.get("www-authenticate") == "Bearer"
 
 
 def test_health_check_remains_unauthenticated(client: TestClient) -> None:
-    """GET /health remains public and succeeds without X-API-Key."""
+    """GET /health remains public and succeeds without Authorization header."""
     resp = client.get("/health")
     assert resp.status_code == 200
 
 
-def test_valid_api_key_accepted(client: TestClient) -> None:
-    """Valid X-API-Key header grants access to /monitors/ endpoints."""
-    resp = client.get("/monitors/", headers={"X-API-Key": TEST_API_KEY})
+def test_valid_bearer_token_accepted(client: TestClient, auth_token: str) -> None:
+    """Valid Bearer JWT grants access to /monitors/ endpoints."""
+    resp = client.get("/monitors/", headers={"Authorization": f"Bearer {auth_token}"})
     assert resp.status_code == 200
 
 
 def test_openapi_declares_security_scheme() -> None:
-    """Verify the OpenAPI schema declares APIKeyHeader security scheme."""
+    """Verify the OpenAPI schema declares HTTPBearer security scheme."""
     openapi_schema = app.openapi()
     components = openapi_schema.get("components", {})
     security_schemes = components.get("securitySchemes", {})
-    assert "APIKeyHeader" in security_schemes
-    assert security_schemes["APIKeyHeader"]["type"] == "apiKey"
-    assert security_schemes["APIKeyHeader"]["name"] == "X-API-Key"
-    assert security_schemes["APIKeyHeader"]["in"] == "header"
+    assert "HTTPBearer" in security_schemes
+    assert security_schemes["HTTPBearer"]["type"] == "http"
+    assert security_schemes["HTTPBearer"]["scheme"] == "bearer"
 
 
 # =========================================================================
@@ -678,13 +678,13 @@ def test_cors_allowed_origin_preflight_and_disallowed() -> None:
             headers={
                 "Origin": "http://localhost:3000",
                 "Access-Control-Request-Method": "POST",
-                "Access-Control-Request-Headers": "Content-Type, X-API-Key",
+                "Access-Control-Request-Headers": "Content-Type, Authorization",
             },
         )
         assert preflight.status_code == 200
         assert preflight.headers.get("access-control-allow-origin") == "http://localhost:3000"
         assert "POST" in preflight.headers.get("access-control-allow-methods", "")
-        assert "X-API-Key" in preflight.headers.get("access-control-allow-headers", "")
+        assert "Authorization" in preflight.headers.get("access-control-allow-headers", "")
         assert preflight.headers.get("access-control-max-age") == "600"
         assert "access-control-allow-credentials" not in preflight.headers
 

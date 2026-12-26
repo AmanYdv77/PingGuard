@@ -7,7 +7,7 @@ Defines the core Pydantic v2 data contracts for incoming requests and outgoing r
 import ipaddress
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, HttpUrl, field_validator
 
 from app.enums import MonitorStatus
 from app.ssrf import is_ip_blocked
@@ -152,3 +152,48 @@ class MonitorUpdate(BaseModel):
         le=86400,
         description="Updated check interval in seconds. Omit or pass null to leave unchanged.",
     )
+
+
+class UserCreate(BaseModel):
+    """Request contract for public account registration."""
+
+    email: EmailStr = Field(..., description="Unique email address for the account.")
+    password: str = Field(
+        ...,
+        min_length=8,
+        max_length=128,
+        description="Account password (8-128 characters).",
+    )
+
+
+class LoginRequest(BaseModel):
+    """Request contract for user login."""
+
+    email: EmailStr = Field(..., description="Registered account email address.")
+    password: str = Field(..., min_length=1, max_length=128, description="Account password.")
+
+
+class UserRead(BaseModel):
+    """Public representation of a user account (never exposes password hash)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: str
+    created_at: datetime
+    is_active: bool
+
+
+class TokenResponse(BaseModel):
+    """JWT bearer token response returned by POST /auth/login."""
+
+    access_token: str
+    token_type: str = "bearer"  # noqa: S105  # OAuth2 token scheme name, not a secret
+    expires_in: int
+
+
+class RegisterResponse(TokenResponse):
+    """Immediate-login response returned by POST /auth/register."""
+
+    id: int
+    email: str

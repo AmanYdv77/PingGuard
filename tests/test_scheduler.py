@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 import redis
 from app.db import SyncSessionLocal, get_sync_db
 from app.enums import MonitorStatus
-from app.models import Monitor
+from app.models import Monitor, User
 from app.tasks import sweep_due_monitors
 from app.worker import celery_app
 
@@ -21,7 +21,17 @@ def _create_test_monitor(
 ) -> int:
     """Helper to synchronously seed a Monitor into PostgreSQL."""
     with get_sync_db() as session:
+        user = session.query(User).filter_by(email="scheduler@example.com").first()
+        if user is None:
+            user = User(
+                email="scheduler@example.com",
+                hashed_password="unused-test-hash",
+                is_active=True,
+            )
+            session.add(user)
+            session.flush()
         monitor = Monitor(
+            owner_id=user.id,
             name=name,
             url=url,
             check_interval_seconds=check_interval_seconds,
