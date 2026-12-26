@@ -10,12 +10,14 @@ import type { Incident, MonitorRead } from '../types/monitor';
 interface IncidentsProps {
   incidents: Incident[];
   monitors: MonitorRead[];
+  truncated?: boolean;
   onSelectMonitor: (monitor: MonitorRead) => void;
 }
 
 export const Incidents: React.FC<IncidentsProps> = ({
   incidents,
   monitors,
+  truncated = false,
   onSelectMonitor,
 }) => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'resolved'>('all');
@@ -77,6 +79,22 @@ export const Incidents: React.FC<IncidentsProps> = ({
           </button>
         </div>
       </div>
+
+      {truncated && (
+        <div
+          style={{
+            marginBottom: 16,
+            padding: '8px 14px',
+            borderRadius: 6,
+            fontSize: 12,
+            background: 'var(--bg-secondary)',
+            border: '1px solid var(--border-subtle)',
+            color: '#94A3B8',
+          }}
+        >
+          Showing the {incidents.length} most recent incidents derived from the latest 50 checks per monitor.
+        </div>
+      )}
 
       {filteredIncidents.length === 0 ? (
         <div className="empty-state">

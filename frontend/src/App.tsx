@@ -20,7 +20,15 @@ import {
   setDemoMode,
 } from './services/api';
 import { auth } from './services/auth';
-import type { MonitorRead, MonitorCreate, MonitorUpdate, Incident, SystemHealth } from './types/monitor';
+import { deriveIncidents } from './services/incidents';
+import type {
+  MonitorRead,
+  MonitorCreate,
+  MonitorUpdate,
+  Incident,
+  PingResultRead,
+  SystemHealth,
+} from './types/monitor';
 import { MOCK_INCIDENTS } from './services/mockData';
 import './App.css';
 
@@ -32,7 +40,8 @@ export function App() {
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
   const [selectedMonitor, setSelectedMonitor] = useState<MonitorRead | null>(null);
   const [monitors, setMonitors] = useState<MonitorRead[]>([]);
-  const [incidents] = useState<Incident[]>(MOCK_INCIDENTS);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [incidentsTruncated, setIncidentsTruncated] = useState<boolean>(false);
   const [systemHealth, setSystemHealth] = useState<SystemHealth | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -43,6 +52,8 @@ export function App() {
     auth.logout();
     setAuthenticated(false);
     setMonitors([]);
+    setIncidents([]);
+    setIncidentsTruncated(false);
     setSelectedMonitor(null);
     setApiError(null);
     setAuthView('login');
@@ -56,6 +67,8 @@ export function App() {
     auth.logout();
     setAuthenticated(false);
     setMonitors([]);
+    setIncidents([]);
+    setIncidentsTruncated(false);
     setSelectedMonitor(null);
     setSystemHealth(null);
     setApiError(null);
@@ -98,10 +111,39 @@ export function App() {
       let nextError: string | null = null;
 
       if (monitorsData.status === 'fulfilled') {
-        setMonitors(monitorsData.value);
+        const loadedMonitors = monitorsData.value;
+        setMonitors(loadedMonitors);
         if (selectedMonitor) {
-          const updated = monitorsData.value.find((m) => m.id === selectedMonitor.id);
+          const updated = loadedMonitors.find((m) => m.id === selectedMonitor.id);
           if (updated) setSelectedMonitor(updated);
+        }
+
+        if (currentDemo) {
+          setIncidents(MOCK_INCIDENTS);
+          setIncidentsTruncated(false);
+        } else {
+          // Only fetch recent results for monitors that have been checked at least once.
+          const checkedMonitors = loadedMonitors.filter((m) => m.status !== 'pending');
+          const resultsEntries = await Promise.allSettled(
+            checkedMonitors.map(async (m) => ({
+              id: m.id,
+              results: await monitorApi.getMonitorResults(m.id, 50),
+            })),
+          );
+
+          const resultsByMonitor: Record<number, PingResultRead[]> = {};
+          for (const entry of resultsEntries) {
+            if (entry.status === 'fulfilled') {
+              resultsByMonitor[entry.value.id] = entry.value.results;
+            } else if (entry.reason instanceof AuthExpiredError) {
+              handleAuthExpired();
+              return;
+            }
+          }
+
+          const derived = deriveIncidents(loadedMonitors, resultsByMonitor);
+          setIncidents(derived.incidents);
+          setIncidentsTruncated(derived.truncated);
         }
       } else if (monitorsData.reason instanceof AuthExpiredError) {
         handleAuthExpired();
@@ -380,6 +422,7 @@ export function App() {
           <Incidents
             incidents={incidents}
             monitors={monitors}
+            truncated={incidentsTruncated}
             onSelectMonitor={handleSelectMonitor}
           />
         )}
